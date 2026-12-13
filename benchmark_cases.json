@@ -1,0 +1,8 @@
+[
+  {"id":"structural_001","category":"structural_lookup","question":"భగవద్గీత మొదటి శ్లోకంలో ఎవరు మాట్లాడుతున్నారు?","expected_verse_ids":["1.1"]},
+  {"id":"structural_002","category":"structural_lookup","question":"1.25వ శ్లోకంలో ఏమి చెప్పారు?","expected_verse_ids":["1.25"]},
+  {"id":"semantic_001","category":"semantic_qa","question":"ధృతరాష్ట్రుడు సంజయుడిని ఏమి అడిగాడు?","expected_verse_ids":["1.1"]},
+  {"id":"semantic_002","category":"semantic_qa","question":"కురుక్షేత్రంలో సమకూడిన తరువాత ఏమి జరిగింది?","expected_verse_ids":["1.1"]},
+  {"id":"multihop_001","category":"multi_hop","question":"కురుక్షేత్రంలో ఎవరు సమకూడారు? వారిని చూసిన తరువాత అర్జునుడి పరిస్థితి ఎలా మారింది?","expected_verse_ids":[]},
+  {"id":"negative_001","category":"answer_not_present","question":"భగవద్గీత మొదటి అధ్యాయంలో యుద్ధం ముగిసిన తరువాత అర్జునుడు ఎక్కడికి వెళ్లాడు?","expected_verse_ids":[]}
+]

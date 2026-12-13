@@ -1,0 +1,5 @@
+Install LLM model  using llmcp, i installed 'mradermacher/Phi-4Garu-telugu-14b-i1-GGUF:Q4_K_M'
+run this command in terminal : llama-server -hf mradermacher/Phi-4Garu-telugu-14b-i1-GGUF:Q4_K_M --temp 0.2 --repeat-penalty 1.1 --port 8080
+then open this url : http://localhost:8080/?utm_source=chatgpt.com
+
+
