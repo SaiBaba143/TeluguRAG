@@ -1,24 +1,46 @@
-import requests
-from app.config import LLM_SERVER_URL
 
+import os
+import json
+from dotenv import load_dotenv
+from urllib.request import Request, urlopen
+
+load_dotenv()
 
 class LLM:
+    def __init__(self):
+        self.api_key = os.environ["GROQ_API_KEY"]
+        self.base_url = "https://api.groq.com/openai/v1"
 
-    def generate(self, prompt, temperature=0.2, max_tokens=300):
-
-        response = requests.post(
-            f"{LLM_SERVER_URL}/completion",
-            json={
-                "prompt": prompt,
-                "temperature": temperature,
-                "repeat_penalty": 1.1,
-                "n_predict": max_tokens
-            },
-            timeout=300
+        # Select an active model from Groq's model catalogue.
+        self.model = os.getenv(
+            "GROQ_MODEL",
+            "llama-3.3-70b-versatile"
         )
 
-        response.raise_for_status()
+    def generate(self, prompt, temperature=0.2, max_tokens=300):
+        payload = json.dumps({
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }).encode("utf-8")
+        request = Request(
+            f"{self.base_url}/chat/completions",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
 
-        result = response.json()
+        with urlopen(request) as response:
+            result = json.loads(response.read().decode("utf-8"))
 
-        return result["content"].strip()
+        return result["choices"][0]["message"]["content"]
+
+if __name__ == "__main__":
+    llm = LLM()
+    prompt = "Write a short poem about the beauty of nature."
+    response = llm.generate(prompt)
+    print(response)

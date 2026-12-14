@@ -1,1 +1,19 @@
-faiss-cpu>=1.16.0,<2.0
+faiss-cpu==1.16.0
+numpy==2.5.3
+rank-bm25>=0.2.2,<1.0
+sentence-transformers>=3.0.0,<6.0
+python-dotenv>=1.0.0,<2.0
+requests>=2.31.0,<3.0
+
+# PDF and OCR utilities
+PyMuPDF>=1.24.0,<2.0
+pytesseract>=0.3.10,<1.0
+Pillow>=10.0.0,<12.0
+pypdf>=4.0.0,<7.0
+pdfplumber>=0.11.0,<1.0
+
+# Optional OCR integrations used by the scripts in test/
+google-genai>=1.0.0,<2.0
+google-cloud-vision>=3.7.0,<4.0
+unstructured[pdf]>=0.16.0,<1.0
+surya-ocr>=0.6.0,<1.0
