@@ -1,5 +1,7 @@
 import json
 import faiss
+import numpy as np
+from collections import defaultdict
 from rank_bm25 import BM25Okapi
 
 from app.embeddings import EmbeddingModel
@@ -37,70 +39,71 @@ class Retriever:
         ]
 
         self.bm25 = BM25Okapi(self.tokenized_chunks)
-    
-    def dense_search(self, query, top_k=TOP_K):
-        """Semantic search using BGE-M3 + FAISS."""
 
-        query_embedding = self.embedding_model.embed_query(query)
+        # Per-chapter candidate maps and BM25 indexes allow true scoped search.
+        self.scope_indices = defaultdict(list)
+        for idx, chunk in enumerate(self.chunks):
+            key = (str(chunk.get("grantha") or "").strip().lower(),
+                   str(chunk.get("chapter") or "").strip().lower())
+            self.scope_indices[key].append(idx)
+        self.scope_bm25 = {
+            key: BM25Okapi([self.tokenized_chunks[i] for i in indices])
+            for key, indices in self.scope_indices.items() if indices
+        }
 
-        scores, indices = self.index.search(
-            query_embedding,
-            top_k
-        )
+    def _result_item(self, idx, score):
+        chunk = self.chunks[int(idx)]
+        return {
+            "index": int(idx), "score": float(score),
+            "source": chunk.get("source"), "chunk_id": chunk.get("chunk_id"),
+            "grantha": chunk.get("grantha"), "chapter": chunk.get("chapter"),
+            "verse": chunk.get("verse"), "chunk_type": chunk.get("chunk_type"),
+            "speaker": chunk.get("speaker"), "start_page": chunk.get("start_page"),
+            "text": chunk["text"],
+        }
 
-        results = []
+    def dense_search(self, query, top_k=TOP_K, candidate_indices=None):
+        """Semantic search using FAISS, optionally restricted to chapter IDs."""
+        query_embedding = self.embedding_model.embed_query(query)[0]
+        if candidate_indices is None:
+            scores, indices = self.index.search(
+                query_embedding.reshape(1, -1), min(top_k, len(self.chunks))
+            )
+            return [self._result_item(idx, score)
+                    for score, idx in zip(scores[0], indices[0]) if idx != -1]
 
-        for score, idx in zip(scores[0], indices[0]):
-            if idx != -1:
-                results.append({
-                    "index": int(idx),
-                    "score": float(score),
-                    "source": self.chunks[idx].get("source"),
-                    "chunk_id": self.chunks[idx].get("chunk_id"),
-                    "grantha": self.chunks[idx].get("grantha"),
-                    "chapter": self.chunks[idx].get("chapter"),
-                    "verse": self.chunks[idx].get("verse"),
-                    "chunk_type": self.chunks[idx].get("chunk_type"),
-                    "speaker": self.chunks[idx].get("speaker"),
-                    "start_page": self.chunks[idx].get("start_page"),
-                    "text": self.chunks[idx]["text"]
-                })
+        if not candidate_indices:
+            return []
+        # The persisted index is IndexFlatIP, so reconstructing selected vectors
+        # avoids a corpus-wide FAISS search while reusing the existing index.
+        vectors = np.vstack([self.index.reconstruct(int(i)) for i in candidate_indices])
+        scores = vectors @ query_embedding
+        take = min(top_k, len(candidate_indices))
+        local = np.argpartition(scores, -take)[-take:] if take < len(scores) else np.arange(len(scores))
+        local = local[np.argsort(scores[local])[::-1]]
+        return [self._result_item(candidate_indices[int(i)], scores[int(i)]) for i in local]
 
-        return results
-
-    def keyword_search(self, query, top_k=TOP_K):
-        """Keyword search using BM25."""
-
+    def keyword_search(self, query, top_k=TOP_K, scope_keys=None):
+        """BM25 search, optionally evaluating only selected chapter indexes."""
         tokenized_query = query.split()
         if not tokenized_query:
             return []
 
-        scores = self.bm25.get_scores(tokenized_query)
+        scored = []
+        if scope_keys is None:
+            scores = self.bm25.get_scores(tokenized_query)
+            scored = [(i, float(score)) for i, score in enumerate(scores)]
+        else:
+            for key in scope_keys:
+                indices = self.scope_indices.get(key, [])
+                bm25 = self.scope_bm25.get(key)
+                if not indices or bm25 is None:
+                    continue
+                scores = bm25.get_scores(tokenized_query)
+                scored.extend((indices[i], float(score)) for i, score in enumerate(scores))
 
-        top_indices = sorted(
-            range(len(scores)),
-            key=lambda i: scores[i],
-            reverse=True
-        )[:top_k]
-
-        results = []
-
-        for idx in top_indices:
-            results.append({
-                "index": int(idx),
-                "score": float(scores[idx]),
-                "source": self.chunks[idx].get("source"),
-                "chunk_id": self.chunks[idx].get("chunk_id"),
-                "grantha": self.chunks[idx].get("grantha"),
-                "chapter": self.chunks[idx].get("chapter"),
-                "verse": self.chunks[idx].get("verse"),
-                "chunk_type": self.chunks[idx].get("chunk_type"),
-                "speaker": self.chunks[idx].get("speaker"),
-                "start_page": self.chunks[idx].get("start_page"),
-                "text": self.chunks[idx]["text"]
-            })
-
-        return results
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return [self._result_item(idx, score) for idx, score in scored[:top_k]]
 
     def detect_intent(self, query):
         """
@@ -122,7 +125,7 @@ class Retriever:
 
         return "general"
 
-    def search(self, query, top_k=15):
+    def search(self, query, top_k=15, metadata_filters=None):
         """
         Hybrid search using:
         1. Dense search
@@ -131,8 +134,30 @@ class Retriever:
         4. Metadata-aware reranking
         """
 
-        dense_results = self.dense_search(query, top_k)
-        keyword_results = self.keyword_search(query, top_k)
+        # Route to likely Grantha/chapter pairs using cached hierarchical metadata.
+        # Scoped searches evaluate only vectors and BM25 documents from those chapters.
+        scope_keys = None
+        candidate_indices = None
+        if metadata_filters:
+            scope_keys = [
+                (str(x.get("grantha") or "").strip().lower(),
+                 str(x.get("chapter") or "").strip().lower())
+                for x in metadata_filters
+            ]
+            candidate_indices = sorted({
+                idx for key in scope_keys for idx in self.scope_indices.get(key, [])
+            })
+            if not candidate_indices:
+                scope_keys = None
+                candidate_indices = None
+
+        try:
+            dense_results = self.dense_search(query, top_k, candidate_indices=candidate_indices)
+        except (AttributeError, RuntimeError, TypeError):
+            # Compatibility fallback for FAISS index types without reconstruction.
+            dense_results = self.dense_search(query, top_k)
+            scope_keys = None
+        keyword_results = self.keyword_search(query, top_k, scope_keys=scope_keys)
 
         rrf_scores = {}
         chunk_data = {}

@@ -1,11 +1,13 @@
 import faiss
 import json
+import os
 from pathlib import Path
 
 from app.ingestion import load_txt_documents
 from app.chunking import chunk_documents
 from app.embeddings import EmbeddingModel
 from app.config import CHUNK_SIZE, CHUNK_OVERLAP
+from app.hierarchical_metadata import build_hierarchical_metadata
 
 
 # --------------------------------------------------
@@ -190,6 +192,27 @@ with open(
         indent=2
     )
 
+# --------------------------------------------------
+# Build cached Grantha/chapter retrieval metadata
+# --------------------------------------------------
+
+print("\n7. Building hierarchical Grantha/chapter metadata...")
+metadata_llm = None
+if os.getenv("BUILD_HIERARCHICAL_METADATA_WITH_LLM", "1").lower() not in {"0", "false", "no"}:
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+        if os.getenv("GROQ_API_KEY"):
+            from app.llm import LLM
+            metadata_llm = LLM()
+    except Exception as exc:
+        print(f"[Metadata] LLM unavailable; using extractive summaries: {exc}")
+
+build_hierarchical_metadata(
+    chunks,
+    STORAGE_PATH / "hierarchical_metadata.json",
+    llm=metadata_llm,
+)
 
 # --------------------------------------------------
 # Final report
@@ -209,3 +232,4 @@ print(f"Embedding dim     : {dimension}")
 print("\nSaved:")
 print("  storage/faiss.index")
 print("  storage/chunks.json")
+print("  storage/hierarchical_metadata.json")

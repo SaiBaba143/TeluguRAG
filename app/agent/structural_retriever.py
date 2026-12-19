@@ -51,7 +51,11 @@ class StructuralRetriever:
         for chunk in candidates:
             score = self._field_score(chunk, requested_fields)
 
-            if verse and self._norm(chunk.get("verse")) == self._norm(verse):
+            if verse and self._verse_matches(
+                requested_verse=verse,
+                stored_verse=chunk.get("verse"),
+                chapter=chapter,
+            ):
                 score += 10.0
 
             if chapter and self._norm(chunk.get("chapter")) == self._norm(chapter):
@@ -91,7 +95,11 @@ class StructuralRetriever:
             chunk_verse = chunk.get("verse")
 
             if verse:
-                if self._norm(chunk_verse) != self._norm(verse):
+                if not self._verse_matches(
+                    requested_verse=verse,
+                    stored_verse=chunk_verse,
+                    chapter=chapter,
+                ):
                     continue
 
             elif start is not None and end is not None:
@@ -102,6 +110,46 @@ class StructuralRetriever:
             result.append(chunk)
 
         return result
+
+    @classmethod
+    def _verse_matches(cls, requested_verse, stored_verse, chapter=None):
+        """Match verse numbers stored as either `25` or `1.25`.
+
+        A suffix-only match is allowed only when the chapter is known, so a
+        request for verse 25 cannot accidentally match verse 25 in every
+        chapter of a multi-chapter grantha.
+        """
+        requested = cls._norm(requested_verse)
+        stored = cls._norm(stored_verse)
+
+        if requested is None or stored is None:
+            return False
+        if requested == stored:
+            return True
+        if chapter is None:
+            return False
+
+        requested_number = cls._verse_number(requested)
+        stored_number = cls._verse_number(stored)
+        if requested_number is None or stored_number is None:
+            return False
+        if requested_number != stored_number:
+            return False
+
+        # If stored metadata has a chapter prefix (e.g. `1.25`), it must
+        # agree with the separately supplied chapter metadata.
+        if "." in stored:
+            stored_prefix = stored.rsplit(".", 1)[0]
+            if stored_prefix != cls._norm(chapter):
+                return False
+
+        # A fully-qualified request such as `2.25` must agree with chapter.
+        if "." in requested:
+            requested_prefix = requested.rsplit(".", 1)[0]
+            if requested_prefix != cls._norm(chapter):
+                return False
+
+        return True
 
     @staticmethod
     def _verse_number(verse):

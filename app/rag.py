@@ -1,6 +1,7 @@
 from app.retrieval import Retriever
 from app.llm import LLM
 from app.reranker import Reranker
+from app.hierarchical_metadata import HierarchicalMetadataRouter
 
 
 class RAG:
@@ -9,11 +10,18 @@ class RAG:
         self.retriever = Retriever()
         self.reranker = Reranker()
         self.llm = LLM()
+        self.metadata_router = HierarchicalMetadataRouter(
+            "storage/hierarchical_metadata.json",
+            embedding_model=self.retriever.embedding_model,
+        )
 
     def ask(self, question):
 
         # 1. Hybrid retrieval
-        results = self.retriever.search(question,top_k=15)
+        metadata_route = self.metadata_router.route(question)
+        results = self.retriever.search(
+            question, top_k=15, metadata_filters=metadata_route.get("filters")
+        )
 
         # 2. Rerank
         results = self.reranker.rerank(question, results,top_k=5)
@@ -64,5 +72,6 @@ class RAG:
         return {
             "question": question,
             "answer": answer,
-            "sources": results
+            "sources": results,
+            "metadata_route": metadata_route,
         }

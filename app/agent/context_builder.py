@@ -72,7 +72,13 @@ class ContextBuilder:
         output = OrderedDict()
 
         for task_result in task_results:
-            for chunk in task_result.get("expanded", []):
+            # SearchExecutor currently exposes the expanded chunks as
+            # `results`; older callers may use `expanded`.
+            chunks = task_result.get("expanded")
+            if chunks is None:
+                chunks = task_result.get("results", [])
+
+            for chunk in chunks:
                 chunk_id = chunk.get("chunk_id", id(chunk))
                 output[chunk_id] = chunk
 

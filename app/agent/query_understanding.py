@@ -1,187 +1,150 @@
-import json
 import re
 
 
 class QueryUnderstanding:
     """
-    Converts a natural-language question into a small, validated,
-    document-agnostic query representation.
+    Lightweight, deterministic query router.
 
-    This component does not retrieve documents and does not contain
-    question-specific retrieval rules.
+    It extracts explicit structure and classifies the broad task type without
+    spending an LLM call. Retrieval and answer generation remain corpus-grounded.
     """
 
-    ALLOWED_INTENTS = {
-        "semantic_qa",
-        "structural_lookup",
-        "entity_relation",
-        "multi_hop",
-        "unknown",
+    ALLOWED_INTENTS = {"semantic_qa", "structural_lookup", "entity_relation", "multi_hop", "unknown"}
+    ALLOWED_FIELDS = {
+        "speaker", "verse", "chapter", "chapter_title", "shloka",
+        "translation", "commentary", "event", "entity", "relation",
+        "sequence", "location", "time",
     }
 
-    ALLOWED_FIELDS = {
-        "speaker",
-        "verse",
-        "chapter",
-        "chapter_title",
-        "shloka",
-        "translation",
-        "commentary",
-        "event",
-        "entity",
-        "relation",
-        "sequence",
-        "location",
-        "time",
+    ORDINALS = {
+        "మొదటి": "1", "ప్రథమ": "1", "ఒకటవ": "1",
+        "రెండవ": "2", "రెండో": "2", "ద్వితీయ": "2",
+        "మూడవ": "3", "మూడో": "3", "తృతీయ": "3",
+        "నాల్గవ": "4", "నాలుగవ": "4", "చతుర్థ": "4",
+        "ఐదవ": "5", "పంచమ": "5", "ఆరవ": "6", "ఆరవ": "6",
+        "ఏడవ": "7", "ఎనిమిదవ": "8", "తొమ్మిదవ": "9",
+        "పదవ": "10",
     }
 
     def __init__(self, llm=None):
+        # Kept for backwards compatibility. This component intentionally does
+        # not call the LLM; classification must not add a call to every query.
         self.llm = llm
 
     def analyze(self, question):
-        if not question or not question.strip():
+        if not question or not str(question).strip():
             raise ValueError("question cannot be empty")
+        q = str(question).strip()
+        lower = q.lower()
 
-        question = question.strip()
-
-        if self.llm is None:
-            return self._fallback(question)
-
-        prompt = f"""మీరు ఒక RAG Query Understanding component.
-
-వినియోగదారు ప్రశ్న:
-{question}
-
-ప్రశ్నను document-agnostic structured representation గా మార్చండి.
-
-నియమాలు:
-1. మీ స్వంత జ్ఞానంతో ప్రశ్నకు సమాధానం ఇవ్వవద్దు.
-2. ప్రశ్నలో స్పష్టంగా ఉన్న information మాత్రమే extract చేయండి.
-3. document/grantha పేరు ఉంటే మాత్రమే గుర్తించండి.
-4. chapter లేదా verse reference ఉంటే మాత్రమే గుర్తించండి.
-5. "మొదటి శ్లోకం", "రెండవ అధ్యాయం" వంటి ordinal references ను
-   సాధ్యమైనంతవరకు normalize చేయండి.
-6. requested_fields లో ప్రశ్న అడుగుతున్న information type మాత్రమే పెట్టండి.
-7. ప్రశ్న structural lookup అయితే intent=structural_lookup.
-8. ఒక answer కోసం ఒకదానికంటే ఎక్కువ evidence pieces అవసరమైతే
-   intent=multi_hop.
-9. సాధారణ content question అయితే intent=semantic_qa.
-10. JSON మాత్రమే ఇవ్వండి.
-
-Schema:
-{{
-  "original_question": "{question}",
-  "intent": "semantic_qa|structural_lookup|entity_relation|multi_hop|unknown",
-  "grantha": null,
-  "chapter": null,
-  "chapter_title": null,
-  "verse": null,
-  "verse_range": null,
-  "entities": [],
-  "requested_fields": [],
-  "relations": [],
-  "temporal_or_sequence_reference": null,
-  "search_terms": [],
-  "constraints": []
-}}
-"""
-
-        raw = self.llm.generate(
-            prompt,
-            temperature=0.0,
-            max_tokens=350,
-        )
-        return self._validate(raw, question)
-
-    def _validate(self, raw, question):
-        data = self._parse_json(raw)
-
-        if data is None:
-            return self._fallback(question)
-
-        result = {
-            "original_question": question,
-            "intent": data.get("intent", "unknown"),
-            "grantha": self._clean(data.get("grantha")),
-            "chapter": self._clean(data.get("chapter")),
-            "chapter_title": self._clean(data.get("chapter_title")),
-            "verse": self._clean(data.get("verse")),
-            "verse_range": self._clean(data.get("verse_range")),
-            "entities": self._list(data.get("entities")),
-            "requested_fields": self._allowed_fields(data.get("requested_fields")),
-            "relations": self._list(data.get("relations")),
-            "temporal_or_sequence_reference": self._clean(
-                data.get("temporal_or_sequence_reference")
-            ),
-            "search_terms": self._list(data.get("search_terms")),
-            "constraints": self._list(data.get("constraints")),
-        }
-
-        if result["intent"] not in self.ALLOWED_INTENTS:
-            result["intent"] = "unknown"
-
-        return result
-
-    @staticmethod
-    def _parse_json(raw):
-        if isinstance(raw, dict):
-            return raw
-
-        text = str(raw).strip()
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text).strip()
-
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            return None
-
-    @staticmethod
-    def _clean(value):
-        if value is None:
-            return None
-        value = str(value).strip()
-        return value if value else None
-
-    @staticmethod
-    def _list(value):
-        if value is None:
-            return []
-        if isinstance(value, list):
-            return [str(x).strip() for x in value if str(x).strip()]
-        return [str(value).strip()] if str(value).strip() else []
-
-    def _allowed_fields(self, value):
-        return [
-            x for x in self._list(value)
-            if x in self.ALLOWED_FIELDS
-        ]
-
-    @staticmethod
-    def _fallback(question):
-        """
-        Conservative fallback.
-
-        It extracts explicit verse notation such as 1.25 but does not
-        pretend to understand natural-language semantics without an LLM.
-        """
+        grantha = "భగవద్గీత" if "భగవద్గీత" in q else None
+        chapter = None
         verse = None
-        match = re.search(r"\b(\d+)\.(\d+)\b", question)
-        if match:
-            verse = f"{match.group(1)}.{match.group(2)}"
+        verse_range = None
+
+        # Explicit chapter.verse notation, e.g. 1.25 or 2.47.
+        numeric = re.search(r"(?<!\d)(\d{1,3})\.(\d{1,3})(?!\d)", q)
+        if numeric:
+            chapter, verse = numeric.group(1), numeric.group(2)
+
+        # Telugu/Arabic ordinal references.
+        if chapter is None:
+            chapter_match = re.search(r"([1-9]\d?)\s*(?:వ|వది)?\s*అధ్యాయ", q)
+            if chapter_match:
+                chapter = chapter_match.group(1)
+            else:
+                for word, number in self.ORDINALS.items():
+                    if re.search(re.escape(word) + r"\s*అధ్యాయ", q):
+                        chapter = number
+                        break
+
+        if verse is None:
+            verse_match = re.search(r"([1-9]\d{0,2})\s*(?:వ|వది)?\s*శ్లోక", q)
+            if verse_match:
+                verse = verse_match.group(1)
+            else:
+                for word, number in self.ORDINALS.items():
+                    if re.search(re.escape(word) + r"\s*శ్లోక", q):
+                        verse = number
+                        break
+
+        # "మొదటి శ్లోకం" without an explicit chapter means chapter 1, verse 1
+        # for a text's opening verse, not an arbitrary chapter.
+        if verse == "1" and chapter is None and re.search(r"(మొదటి|ప్రథమ)\s*శ్లోక", q):
+            chapter = "1"
+
+        # Range support: 1.20-1.25, 20 నుంచి 25 శ్లోకాల వరకు, etc.
+        range_match = re.search(
+            r"(?:(\d{1,3})\.)?(\d{1,3})\s*(?:నుంచి|నుండి|-|–)\s*"
+            r"(?:(\d{1,3})\.)?(\d{1,3})\s*శ్లోక",
+            q
+        )
+        if range_match:
+            c1, v1, c2, v2 = range_match.groups()
+            chapter = chapter or c1 or c2
+            verse_range = f"{v1}-{v2}"
+            verse = None
+
+        requested = self._requested_fields(q)
+        if chapter and (verse or verse_range):
+            intent = "structural_lookup"
+            if not requested:
+                requested = ["shloka", "translation"]
+        else:
+            intent = self._classify_intent(q)
+
+        entities = []
+        for name in ("ధృతరాష్ట్రుడు", "సంజయుడు", "అర్జునుడు", "కృష్ణుడు", "భీష్ముడు", "ద్రోణుడు"):
+            if name in q:
+                entities.append(name)
 
         return {
-            "original_question": question,
-            "intent": "unknown",
-            "grantha": None,
-            "chapter": None,
+            "original_question": q,
+            "intent": intent,
+            "grantha": grantha,
+            "chapter": chapter,
             "chapter_title": None,
             "verse": verse,
-            "verse_range": None,
-            "entities": [],
-            "requested_fields": [],
+            "verse_range": verse_range,
+            "entities": entities,
+            "requested_fields": requested,
             "relations": [],
-            "temporal_or_sequence_reference": None,
-            "search_terms": [],
+            "temporal_or_sequence_reference": self._sequence_hint(q),
+            "search_terms": [q],
             "constraints": [],
         }
+
+    def _requested_fields(self, q):
+        fields = []
+        if re.search(r"ఎవరు\s*(మాట్లాడ|చెప్ప)|వక్త|మాట్లాడుతున్నారు", q):
+            # Include source/translation chunks too, so context expansion can
+            # carry speaker metadata from sibling records for the same verse.
+            fields.extend(["speaker", "shloka", "translation"])
+        if re.search(r"మూల\s*శ్లోక|శ్లోకం\s*ఇవ్వ|శ్లోకాన్ని\s*ఇవ్వ", q):
+            fields.append("shloka")
+        if re.search(r"అనువాద|తెలుగు\s*అర్థం|భావం|తాత్పర్యం", q):
+            fields.append("translation")
+        if re.search(r"భాష్యం|వ్యాఖ్యానం|వివరణ", q):
+            fields.append("commentary")
+        if re.search(r"ఏమి\s*చెప్పారు|ఏముంది|ఏమి\s*ఉంది", q):
+            fields.extend(["shloka", "translation"])
+        return list(dict.fromkeys(f for f in fields if f in self.ALLOWED_FIELDS))
+
+    @staticmethod
+    def _sequence_hint(q):
+        if any(x in q for x in ("తరువాత", "తర్వాత", "ముందు", "ఆపై", "అనంతరం")):
+            return "sequence"
+        return None
+
+    @staticmethod
+    def _classify_intent(q):
+        # Multi-hop requires multiple linked facts, not merely a long question.
+        linked = any(x in q for x in ("వారిని చూసిన తరువాత", "అలా జరిగిన తరువాత",
+                                      "దాని తరువాత", "ఎవరు సమకూడారు", "ఎలా మారింది",
+                                      "పరిస్థితి ఎలా", "కారణం ఏమిటి"))
+        question_parts = sum(1 for x in ("ఎవరు", "ఏమి", "ఎలా", "ఎక్కడ", "ఎప్పుడు") if x in q)
+        if linked or question_parts >= 2 and any(x in q for x in ("తరువాత", "తర్వాత", "మరియు", "అయితే")):
+            return "multi_hop"
+        if any(x in q for x in ("ఎవరి మధ్య", "ఎవరికి", "ఎవరితో", "సంబంధం", "ఎవరు")):
+            return "entity_relation"
+        return "semantic_qa"

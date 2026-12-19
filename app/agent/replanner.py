@@ -1,35 +1,26 @@
-"""
-Generic Replanner for Agentic RAG.
 
-Fix:
-The previous version called Planner._validate_and_build(), which is a private
-implementation detail and may not exist in the installed planner.py.
-
-This version is independent of Planner internals. It imports the public
-ExecutionPlan/SearchTask data structures and validates the replanner JSON
-locally.
-"""
+"""Generic Replanner for Agentic RAG."""
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
 from typing import Any
 
-import requests
-
 try:
-    from .config import LLM_SERVER_URL
+    from .llm import LLM
 except ImportError:
     try:
-        from config import LLM_SERVER_URL
+        from app.llm import LLM
     except ImportError:
-        LLM_SERVER_URL = "http://127.0.0.1:8080"
+        from llm import LLM
 
 try:
     from .planner import ExecutionPlan, SearchTask
 except ImportError:
-    from planner import ExecutionPlan, SearchTask
+    try:
+        from app.planner import ExecutionPlan, SearchTask
+    except ImportError:
+        from planner import ExecutionPlan, SearchTask
 
 
 class ReplannerError(RuntimeError):
@@ -105,13 +96,11 @@ Return ONLY valid JSON:
 
     def __init__(
         self,
-        server_url: str = LLM_SERVER_URL,
-        timeout: int = 120,
+        llm: LLM | None = None,
         temperature: float = 0.0,
         max_tokens: int = 1200,
     ):
-        self.server_url = server_url.rstrip("/")
-        self.timeout = timeout
+        self.llm = llm if llm is not None else LLM()
         self.temperature = temperature
         self.max_tokens = max_tokens
 
@@ -119,20 +108,26 @@ Return ONLY valid JSON:
     def _as_dict(value: Any) -> dict:
         if hasattr(value, "to_dict"):
             return value.to_dict()
+
         if hasattr(value, "__dict__"):
             return value.__dict__
+
         if isinstance(value, dict):
             return value
+
         raise ReplannerError("Expected object/dict.")
 
     @staticmethod
     def _as_tuple(value: Any) -> tuple[str, ...]:
         if value is None:
             return ()
+
         if isinstance(value, str):
             return (value,)
+
         if isinstance(value, (list, tuple)):
             return tuple(str(x) for x in value)
+
         raise ReplannerError("Expected list/string.")
 
     @staticmethod
@@ -141,38 +136,41 @@ Return ONLY valid JSON:
 
         if text.startswith("```"):
             lines = text.splitlines()[1:]
+
             if lines and lines[-1].strip().startswith("```"):
                 lines = lines[:-1]
+
             text = "\n".join(lines).strip()
 
         try:
             data = json.loads(text)
+
         except json.JSONDecodeError:
             start = text.find("{")
             end = text.rfind("}")
+
             if start < 0 or end <= start:
-                raise ReplannerError("Replanner returned invalid JSON.")
+                raise ReplannerError(
+                    "Replanner returned invalid JSON."
+                )
 
             try:
                 data = json.loads(text[start:end + 1])
+
             except json.JSONDecodeError as exc:
                 raise ReplannerError(
                     "Replanner returned malformed JSON."
                 ) from exc
 
         if not isinstance(data, dict):
-            raise ReplannerError("Replanner JSON must be an object.")
+            raise ReplannerError(
+                "Replanner JSON must be an object."
+            )
 
         return data
 
     def _build_execution_plan(self, data: dict) -> ExecutionPlan:
-        """
-        Convert planner JSON to ExecutionPlan.
-
-        This deliberately lives here instead of calling a private method on
-        Planner. Planner and Replanner are independent LLM stages but share
-        the same output schema.
-        """
+        """Convert replanner JSON into an ExecutionPlan."""
 
         required = (
             "task_type",
@@ -183,21 +181,29 @@ Return ONLY valid JSON:
             "source_scope",
         )
 
-        missing = [key for key in required if key not in data]
+        missing = [
+            key for key in required
+            if key not in data
+        ]
+
         if missing:
             raise ReplannerError(
                 f"Replanner output missing fields: {missing}"
             )
 
         task_type = str(data["task_type"])
+
         if task_type not in self.ALLOWED_TASK_TYPES:
             raise ReplannerError(
                 f"Unknown task_type: {task_type}"
             )
 
         raw_tasks = data["search_tasks"]
+
         if not isinstance(raw_tasks, list):
-            raise ReplannerError("search_tasks must be a list.")
+            raise ReplannerError(
+                "search_tasks must be a list."
+            )
 
         tasks = []
 
@@ -315,7 +321,7 @@ Return ONLY valid JSON:
         judge_decision: Any,
     ) -> ExecutionPlan:
 
-        if not question.strip():
+        if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
 
         prompt = self._build_prompt(
@@ -326,28 +332,22 @@ Return ONLY valid JSON:
         )
 
         try:
-            response = requests.post(
-                f"{self.server_url}/completion",
-                json={
-                    "prompt": prompt,
-                    "temperature": self.temperature,
-                    "n_predict": self.max_tokens,
-                },
-                timeout=self.timeout,
+            raw = self.llm.generate(
+                prompt,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
             )
-            response.raise_for_status()
-        except requests.RequestException as exc:
+
+        except Exception as exc:
             raise ReplannerError(
                 f"LLM replanner request failed: {exc}"
             ) from exc
 
-        raw = response.json().get("content", "")
-
-        if not raw:
+        if not raw or not str(raw).strip():
             raise ReplannerError(
                 "Replanner returned an empty response."
             )
 
-        data = self._parse_json(raw)
+        data = self._parse_json(str(raw))
 
         return self._build_execution_plan(data)
